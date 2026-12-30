@@ -4,6 +4,10 @@
 
 Choose new-chat defaults per workspace and share Markdown prompt sections across agent presets.
 
+## Built-in work guidelines
+
+Version 4.0.6 includes five optional Chinese sections covering language and tasks, authorization, file management, persistent projects, and progress and delivery. The template follows the actual workspace and storage environment. Injection is off by default. Saved documents take precedence; installations without a saved document will see the updated template.
+
 ## Install
 
 In **Plugins → Add plugin**, enter `https://github.com/BearOnSofa/dsh-user-preferences` or use the absolute host path to the [release tarball](https://github.com/BearOnSofa/dsh-user-preferences/releases/latest/download/dsh-user-preferences.tgz). Restart if prompted. Open **Settings → User preferences**. The interface is primarily in Chinese. Developed for DSH Web 0.3.0-rc.5; other versions are unverified. Do not enable alongside the local edition. Settings are independent.

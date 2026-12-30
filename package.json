@@ -1,6 +1,6 @@
 {
   "name": "dsh-user-preferences",
-  "version": "4.0.5",
+  "version": "4.0.6",
   "type": "module",
   "description": "用户偏好：工作区默认值与按 Agent 预设分配的提示词设置",
   "exports": {

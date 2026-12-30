@@ -1,3 +1,7 @@
+# 4.0.6
+
+Replace the two-section example with five portable Chinese work guidelines. Saved documents and agent assignments are unchanged. No injection by default.
+
 # 4.0.5
 
 First public edition: workspace overrides, native global settings, Markdown section editing, per-agent selection and history export. Workspace options live in Settings, not the context menu.
