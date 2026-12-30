@@ -1,0 +1,3 @@
+- insert:
+    - id: user-preferences
+      name: 'dsh-user-preferences'

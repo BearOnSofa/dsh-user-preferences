@@ -1,0 +1,60 @@
+{
+  "name": "dsh-user-preferences",
+  "version": "4.0.5",
+  "type": "module",
+  "description": "用户偏好：工作区默认值与按 Agent 预设分配的提示词设置",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "prompt.md",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "rules.js",
+    "workspace.js",
+    "README.en.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-settings-general",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.20.1"
+  },
+  "author": "BearOnSofa",
+  "license": "MIT",
+  "homepage": "https://github.com/BearOnSofa/dsh-user-preferences",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BearOnSofa/dsh-user-preferences.git"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "workspace",
+    "preferences"
+  ],
+  "scripts": {
+    "test": "node tests/verify.mjs . && node tests/client.mjs ."
+  }
+}

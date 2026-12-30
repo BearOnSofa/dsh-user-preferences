@@ -1,0 +1,15 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="swsSheetFill" x1="9" y1="6" x2="28" y2="30" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#75B8F5"/>
+      <stop offset="1" stop-color="#3F73D6"/>
+    </linearGradient>
+  </defs>
+  <path d="M10.5 6.5H20.4L27.5 13.6V27.2C27.5 28.6954 26.2954 29.9 24.8 29.9H10.5C9.0046 29.9 7.8 28.6954 7.8 27.2V9.2C7.8 7.7046 9.0046 6.5 10.5 6.5Z" fill="url(#swsSheetFill)"/>
+  <path d="M20.4 6.5V12.4C20.4 13.0627 20.9373 13.6 21.6 13.6H27.5" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="1.4" stroke-linejoin="round"/>
+  <path d="M11.8 17.4H23.4" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M11.8 21.1H20.6" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M11.8 24.8H17.8" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+  <circle cx="25.4" cy="26" r="3.2" fill="#2F6BCC"/>
+  <path d="M23.95 26.02L24.95 27.02L26.95 25.02" stroke="#FFFFFF" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

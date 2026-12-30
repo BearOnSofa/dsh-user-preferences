@@ -1,0 +1,20 @@
+# DSH User Preferences
+
+[中文](README.md) · MIT · DeepSeek Harness Web
+
+Choose new-chat defaults per workspace and share Markdown prompt sections across agent presets.
+
+## Install
+
+In **Plugins → Add plugin**, enter `https://github.com/BearOnSofa/dsh-user-preferences` or use the absolute host path to the [release tarball](https://github.com/BearOnSofa/dsh-user-preferences/releases/latest/download/dsh-user-preferences.tgz). Restart if prompted. Open **Settings → User preferences**. The interface is primarily in Chinese. Developed for DSH Web 0.3.0-rc.5; other versions are unverified. Do not enable alongside the local edition. Settings are independent.
+
+## Usage and scope
+
+- The global panel writes DSH’s own settings, one group at a time. Override model, reasoning, preset and permission per workspace. Save after resetting to inherit global choices. Full access can permit writes outside the workspace.
+- New Web sessions with a workspace ID use a runtime wrapper around `sessionController.create`. Unloading removes the wrapper, not saved global changes. Existing sessions are not rewritten in bulk; reused blanks retain model and permissions. Connectors and subagents are not guaranteed to use these defaults.
+- Under 提示词设置, split a document at unique `##` headings with 拆解, edit sections and save. Select sections for each preset and save separately. Nothing is injected by default. Full text includes the preamble and future sections; partial selections follow document order. Export any of up to five historical snapshots as Markdown.
+- Settings, paths and history live in the local DSH profile. Matching prompts are sent to the selected model. Never enter secrets. Unsaved edits are discarded on exit.
+
+## Test
+
+Node.js 24: `npm ci --ignore-scripts`, `npm test`, `npm pack --ignore-scripts`. Parser, assignment and registration tests are not browser or cross-version integration tests.
