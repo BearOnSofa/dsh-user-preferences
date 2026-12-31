@@ -1,6 +1,6 @@
 {
   "name": "dsh-user-preferences",
-  "version": "4.0.6",
+  "version": "4.1.0",
   "type": "module",
   "description": "用户偏好：工作区默认值与按 Agent 预设分配的提示词设置",
   "exports": {
@@ -55,6 +55,6 @@
     "preferences"
   ],
   "scripts": {
-    "test": "node tests/verify.mjs . && node tests/client.mjs ."
+    "test": "node tests/verify.mjs . && node tests/client.mjs . && node tests/refresh.mjs ."
   }
 }

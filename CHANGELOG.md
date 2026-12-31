@@ -1,3 +1,8 @@
+# 4.1.0
+
+- Refresh catalogs on first expansion per visit; retain cached options on failure and allow retry.
+- Align the global defaults card with workspace cards. Save changed groups together with conflict detection, permission confirmation and partial-save feedback.
+
 # 4.0.6
 
 Replace the two-section example with five portable Chinese work guidelines. Saved documents and agent assignments are unchanged. No injection by default.

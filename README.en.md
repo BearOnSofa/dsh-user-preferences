@@ -6,7 +6,7 @@ Choose new-chat defaults per workspace and share Markdown prompt sections across
 
 ## Built-in work guidelines
 
-Version 4.0.6 includes five optional Chinese sections covering language and tasks, authorization, file management, persistent projects, and progress and delivery. The template follows the actual workspace and storage environment. Injection is off by default. Saved documents take precedence; installations without a saved document will see the updated template.
+Since 4.0.6, the plugin includes five optional Chinese sections covering language and tasks, authorization, file management, persistent projects, and progress and delivery. The template follows the actual workspace and storage environment. Injection is off by default. Saved documents take precedence; installations without a saved document will see the updated template.
 
 ## Install
 
@@ -14,7 +14,8 @@ In **Plugins → Add plugin**, enter `https://github.com/BearOnSofa/dsh-user-pre
 
 ## Usage and scope
 
-- The global panel writes DSH’s own settings, one group at a time. Override model, reasoning, preset and permission per workspace. Save after resetting to inherit global choices. Full access can permit writes outside the workspace.
+- The first card expansion on each visit refreshes the model, preset and permission catalogs and global settings. Retry if needed.
+- One Save action writes changed groups to native DSH settings in sequence. Partial saves are reported; Cancel does not roll back successful writes. Override model, reasoning, preset and permission per workspace. Save after resetting to inherit global choices. Full access can permit writes outside the workspace.
 - New Web sessions with a workspace ID use a runtime wrapper around `sessionController.create`. Unloading removes the wrapper, not saved global changes. Existing sessions are not rewritten in bulk; reused blanks retain model and permissions. Connectors and subagents are not guaranteed to use these defaults.
 - Under 提示词设置, split a document at unique `##` headings with 拆解, edit sections and save. Select sections for each preset and save separately. Nothing is injected by default. Full text includes the preamble and future sections; partial selections follow document order. Export any of up to five historical snapshots as Markdown.
 - Settings, paths and history live in the local DSH profile. Matching prompts are sent to the selected model. Never enter secrets. Unsaved edits are discarded on exit.

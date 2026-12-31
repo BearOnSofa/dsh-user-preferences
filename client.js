@@ -108,25 +108,53 @@ function makeDefaults(ctx,R){
   const permissionNames=new Map(Object.entries({'read-only':'只读','workspace-write':'工作区写入','danger-full-access':'完全访问',auto:'自动审核'}));
   function permissions(rows){return rows.map(p=>({id:p.value,label:permissionNames.get(p.value)||p.name||p.value}))}
   const listeners=new Set();
-  let epoch=0, catalog={models:[],presets:[],permissions:[],sessionPermissions:[],loading:true,errors:[]};
+  let catalog={models:[],presets:[],permissions:[],loading:false,errors:[],ready:false};
+  let pending=null, again=false, opened=0;
   function publish(value){catalog=value;for(const fn of listeners)fn()}
-  async function refresh(){
-    const request=++epoch;
-    publish({...catalog,loading:true});
-    const jobs=[()=>ctx.remote.models.catalog(),()=>ctx.remote.agentPresets.list(),()=>ctx.remote.permissionPresets.catalog()];
-    const results=await Promise.allSettled(jobs.map(async get=>{const result=await get();if(!result.ok)throw Error(result.error?.code);return result.value}));
-    if(request!==epoch)return;
-    const [m,a,p]=results.map(r=>r.status==='fulfilled'?r.value:null);
-    const errors=results.flatMap((r,i)=>r.status==='rejected'?[['模型','Agent 预设','权限'][i]+'列表加载失败']:[]);
-    if(m?.failures?.length)errors.push('部分模型供应商不可用');
-    const models=(m?.groups||[]).flatMap(g=>g.models.map(v=>({provider:g.id,id:v.id,label:(g.name||g.id)+' · '+(v.name||v.id),efforts:(v.reasoning?.efforts||[]).map(e=>e.id)})));
-    const presets=(a?.presets||[]).filter(v=>!v.broken&&!internalPreset(v.id)).map(v=>({id:v.id,label:presetNames.get(v.id)||v.name||v.id}));
-    publish({models,presets,permissions:permissions(p?.defaultOptions||[]),sessionPermissions:permissions(p?.options||[]),loading:false,errors,
-      modelDefault:m?.default,presetDefault:a?.presets?.find(v=>v.isDefault)?.id,permissionDefault:p?.defaultPreset});
-  }
-  const subscribe=f=>{listeners.add(f);if(listeners.size===1&&!catalog.models.length)void refresh();return ()=>listeners.delete(f)};
+  const subscribe=f=>{listeners.add(f);return ()=>listeners.delete(f)};
   const snapshot=()=>catalog;
-  const invalidate=()=>{if(listeners.size)void refresh();else catalog={...catalog,models:[],loading:true}};
+  async function timed(fn){
+    let timer;
+    try{return await Promise.race([Promise.resolve().then(fn),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('超时')),20000)})])}
+    finally{clearTimeout(timer)}
+  }
+  async function fetchLists(){
+    const jobs=[()=>ctx.remote.models.catalog(),()=>ctx.remote.agentPresets.list(),()=>ctx.remote.permissionPresets.catalog(),()=>ctx.remote.settings.describe()];
+    const results=await Promise.allSettled(jobs.map(job=>timed(async()=>{const r=await job();if(!r.ok)throw Error();return r.value})));
+    const [m,a,p,settings]=results.map(r=>r.status==='fulfilled'?r.value:null);
+    const errors=results.flatMap((r,i)=>r.status==='rejected'?[['模型','Agent 预设','权限','全局设置'][i]+'刷新失败']:[]);
+    const next={...catalog,errors,ready:true};
+    if(m){
+      const failed=new Set((m.failures||[]).map(v=>v.id));
+      const fresh=(m.groups||[]).flatMap(g=>g.models.map(v=>({provider:g.id,id:v.id,label:(g.name||g.id)+' · '+(v.name||v.id),efforts:(v.reasoning?.efforts||[]).map(e=>e.id)})));
+      if(failed.size)errors.push('部分供应商不可用：'+[...failed].join('、'));
+      next.models=[...fresh,...catalog.models.filter(x=>failed.has(x.provider)&&!fresh.some(y=>x.id===y.id&&x.provider===y.provider))];
+      next.modelDefault=m.default;
+    }
+    if(a){next.presets=a.presets.filter(v=>!v.broken&&!internalPreset(v.id)).map(v=>({id:v.id,label:presetNames.get(v.id)||v.name||v.id}));next.presetDefault=a.presets.find(v=>v.isDefault)?.id}
+    if(p){next.permissions=permissions(p.defaultOptions);next.permissionDefault=p.defaultPreset}
+    if(settings){
+      // Never replace a newer mirrored revision with a stale answer.
+      const mirror=ctx.configForms.describe();
+      for(const [i,ns] of ['agent-default-model','agent-preset-registry','permission'].entries()){
+        const row=settings.namespaces.find(x=>x.ns===ns),current=forms[i].getSnapshot();
+        if(row&&row.revision>(current.revision??-1))mirror.acceptView(row);
+      }
+    }
+    publish({...next,loading:again});
+  }
+  function refresh(){
+    if(pending)return pending;
+    pending=Promise.resolve().then(async()=>{
+      do{again=false;try{await fetchLists()}catch{publish({...catalog,loading:false,errors:['刷新未完成，已保留原选项']})}}while(again&&opened);
+    }).finally(()=>{pending=null;if(catalog.loading)publish({...catalog,loading:false})});
+    publish({...catalog,loading:true,errors:[]});return pending;
+  }
+  function beginVisit(){
+    let done=false;
+    return {expand(){if(!done){done=true;opened++;if(pending)again=true;return refresh()}},close(){if(done){done=false;opened--}}};
+  }
+  const invalidate=()=>{if(!opened)return;if(pending)again=true;else void refresh()};
   for(const event of ['llm/adapters-updated','llm/models-updated','permission-presets/catalog-changed','credentials/record-updated','credentials/reference-updated'])ctx.remote.$on(event,invalidate);
   ctx.on('connection/reset',invalidate);
   function useOptions(){
@@ -137,78 +165,51 @@ function makeDefaults(ctx,R){
       return {...c,refresh,snapshots:[m,a,p],global:{provider:model?.provider??'',model:model?.model??'',reasoningEffort:model?.reasoningEffort??'',agentPreset:a.value?.selectedDefault??c.presetDefault??'',permission:p.value?.defaultPreset??c.permissionDefault??''}};
     },[c,m,a,p]);
   }
-  const key=(provider,id)=>JSON.stringify([provider,id]);
+
   const set=(field,value)=>({op:'set',path:[field],value});
-  function GlobalGroup({index,options:o,title}){
-    const s=o.snapshots[index], form=forms[index], g=o.global;
-    const [draft,edit]=R.useState(null), [busy,wait]=R.useState(false), [msg,note]=R.useState('');
-    const current=index===0?key(g.provider,g.model):index===1?g.agentPreset:g.permission;
-    const value=draft?.value??current, effort=draft?.effort??g.reasoningEffort;
-    const rows=index===0?o.models.map(v=>({...v,id:key(v.provider,v.id)})):index===1?o.presets:o.permissions;
-    const selected=rows.find(v=>v.id===value);
-    const stale=draft&&(draft.rev!==s.revision||draft.source!==JSON.stringify(s.value));
-    const changed=value!==current||index===0&&effort!==g.reasoningEffort;
-    const blocked=busy||o.loading||!s.writable||s.status!=='ready'||s.revision===undefined;
-    const valid=selected&&(index!==0||!effort||selected.efforts.includes(effort));
-    function change(next,level){
-      note('');edit({value:next,effort:level,rev:draft?.rev??s.revision,source:draft?.source??JSON.stringify(s.value)});
-    }
-    async function save(){
-      if(blocked||!draft||!changed||!valid||stale)return;
-      if(index===2){
-        const warning=value==='danger-full-access'?'\n完全访问允许不经审批读写工作区以外的文件。':'';
-        if(!window.confirm('将全局默认权限改为「'+selected.label+'」？所有继承全局权限的新会话都会受到影响。'+warning))return;
-      }
-      const ops=[];
-      if(index===0){
-        const [provider,model]=JSON.parse(value);
-        if(provider!==g.provider)ops.push(set('provider',provider));
-        if(model!==g.model)ops.push(set('model',model));
-        if(effort!==g.reasoningEffort)ops.push(effort?set('reasoningEffort',effort):{op:'unset',path:['reasoningEffort']});
-      }else ops.push(set(index===1?'selectedDefault':'defaultPreset',value));
-      wait(true);note('');
-      try{
-        const before=form.getSnapshot();
-        if(before.revision!==draft.rev||JSON.stringify(before.value)!==draft.source||!await form.mutate(ops,draft.rev))throw Error();
-        const saved=form.getSnapshot().value;
-        const same=index===0?saved&&key(saved.provider,saved.model)===value&&(saved.reasoningEffort??'')===effort:saved?.[index===1?'selectedDefault':'defaultPreset']===value;
-        edit(null);note(same?'已保存':'已提交，但实际值与选择不同，请检查继承设置。');
-      }catch{note('保存未获确认，请重新核对当前设置。')}finally{wait(false)}
-    }
-    const input=(name,choices,chosen,onChange,disabled=false)=>h('label',null,name,
-      h('select',{value:chosen,disabled:blocked||disabled,onChange:e=>onChange(e.target.value)},
-        !choices.some(x=>x.id===chosen)&&h('option',{disabled:true,value:chosen},chosen?(index===0&&name===title?JSON.parse(chosen).join(' · '):chosen)+'（不可用）':'未设置'),
-        choices.map(x=>h('option',{key:x.id,value:x.id},x.label))));
-    return h('section',null,input(title,rows,value,next=>change(next,next===current?g.reasoningEffort:'')),
-      index===0&&input('推理强度',[{id:'',label:'默认强度'},...(selected?.efforts||[]).map(id=>({id,label:effortLabel(id)}))],effort,next=>change(value,next),!selected||!selected.efforts.length&&!effort),
-      (draft||msg||!s.writable)&&h('div',null,h('span',{role:'status'},stale?'设置已变更，请重新加载。':msg||(s.status==='unavailable'?'此项不可用':!s.writable?'只读':changed?'尚未保存':'')),
-        draft&&h('button',{type:'button',disabled:busy,onClick:()=>{edit(null);note('')}},stale?'加载最新':'取消'),
-        draft&&h('button',{type:'button',disabled:blocked||!changed||!valid||!!stale,onClick:save},busy?'保存中…':index===0?'保存模型和推理强度':'保存'+title)));
+  const groupNames=['模型与推理强度','Agent 预设','权限'];
+  const stamp=s=>JSON.stringify([s.revision,s.value]);
+  const editable=s=>s.status==='ready'&&s.writable&&s.revision!==undefined;
+  function plans(base,next){
+    const groups=[[],[],[]];
+    for(const field of ['provider','model','reasoningEffort'])if(next[field]!==base[field])groups[0].push(next[field]?set(field,next[field]):{op:'unset',path:[field]});
+    if(next.agentPreset!==base.agentPreset)groups[1].push(set('selectedDefault',next.agentPreset));
+    if(next.permission!==base.permission)groups[2].push(set('defaultPreset',next.permission));
+    return groups.map((ops,i)=>({ops,i})).filter(g=>g.ops.length);
   }
-  function Global(){
-    const options=useOptions();
-    return h('div',{className:'sws-global'},h('style',null,`
-.sws-global{color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.6;min-width:0}
-.sws-global p,.sws-global span{font-size:12px;color:var(--dsw-alias-label-secondary)}
-.sws-global section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,208px),1fr));gap:12px;padding:16px 0;border-bottom:1px solid var(--dsw-alias-border-l2)}
-.sws-global label{display:grid;gap:5px;min-width:0}.sws-global section>div{grid-column:1/-1;display:flex;align-items:center;gap:8px;flex-wrap:wrap}.sws-global span{flex:1 1 80px}
-.sws-global :is(button,select){font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:6px 10px;min-width:0;max-width:100%;cursor:pointer}.sws-global select{width:100%}
-.sws-global section button:last-child{color:var(--dsw-alias-label-primary-foreground);background:var(--dsw-alias-button-primary-fill)}.sws-global :disabled{opacity:.55;cursor:not-allowed}.sws-global :focus-visible{outline:2px solid var(--dsw-alias-brand-primary)}
-`),h('p',null,'修改与DSH全局设置同步，仅对新对话起效。'),
-      options.loading&&h('p',{role:'status'},'正在加载可用选项…'),
-      options.errors.length>0&&h('p',{role:'alert'},options.errors.join('；')),
-      ['默认模型','Agent 预设','默认权限'].map((title,index)=>h(GlobalGroup,{key:index,index,title,options})),h('button',{className:'link',disabled:options.loading,onClick:refresh},'刷新可用选项'));
+  function staleGroup(d,i){const now=forms[i].getSnapshot();return !editable(now)||stamp(now)!==d.stamps[i]}
+  async function submitGlobal(d){
+    const groups=plans(d.base,d.v),success=[];
+    const result=(error='',cancel=false)=>({success,error,cancel});
+    if(catalog.loading||!groups.length)return result('请等待刷新后再保存');
+    if(groups.some(g=>staleGroup(d,g.i)))return result('设置已变更或只读，请取消后重新选择');
+    if(groups.some(g=>g.i===2)){
+      const perm=catalog.permissions.find(x=>x.id===d.v.permission);
+      if(!perm)return result('所选权限已不可用');
+      const warning=perm.id==='danger-full-access'?'完全访问可能允许无需逐次审批读写工作区以外的文件。':'';
+      if(!window.confirm('将全局权限改为「'+perm.label+'」？所有继承此权限的新对话都会受影响。'+warning))return result('',true);
+    }
+    for(const {i,ops} of groups){
+      try{
+        if(staleGroup(d,i))return result(groupNames[i]+'已被其他窗口更改，请取消后重新选择');
+        if(!await forms[i].mutate(ops,d.revs[i]))return result(groupNames[i]+'未保存，请核对后重试');
+        const saved=forms[i].getSnapshot().value;
+        if(!ops.every(op=>(saved?.[op.path[0]]??'')===(op.value??'')))return result(groupNames[i]+'写入结果与预期不一致');
+        success.push(i);
+      }catch{return result(groupNames[i]+'保存未获确认，请核对后重试')}
+    }
+    return result();
   }
   function readOptions(){
     const [m,a,p]=forms.map(f=>f.getSnapshot().value);
     const model=m??catalog.modelDefault;
     return {...catalog,global:{provider:model?.provider??'',model:model?.model??'',reasoningEffort:model?.reasoningEffort??'',agentPreset:a?.selectedDefault??catalog.presetDefault??'',permission:p?.defaultPreset??catalog.permissionDefault??''}};
   }
-  return {useOptions,Global,readOptions};
+  return {refresh,useOptions,readOptions,beginVisit,plans,staleGroup,submitGlobal,groupNames,editable,stamp};
 }
 
 function makeWorkspaceUI(ctx,R,form,PromptPage){
- const h=R.createElement, {Global,useOptions,readOptions}=makeDefaults(ctx,R);
+ const h=R.createElement, {useOptions,readOptions,beginVisit,plans,staleGroup,submitGlobal,groupNames,editable,stamp}=makeDefaults(ctx,R);
  const get=()=>form.getSnapshot(), watch=fn=>form.subscribe(fn), list=ctx.workspaces.list;
  const key=r=>r?.model?JSON.stringify([r.provider,r.model]):'';
  const inherited='跟随全局';
@@ -220,11 +221,8 @@ function makeWorkspaceUI(ctx,R,form,PromptPage){
 .sws3 .swheading em,.sws3 .up-tag{margin-left:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-brand-primary);padding:2px 6px;border-radius:5px}
 .sws3 .swheading .up-summary{display:flex;flex-wrap:wrap;gap:3px 16px;line-height:1.7}
 .sws3 .up-summary>span{color:var(--dsw-alias-label-primary);font-size:12px}.sws3 .up-summary>span span{color:var(--dsw-alias-label-secondary);font-size:12px}
-.sws3 .up-global{background:var(--dsw-alias-bg-layer-2);margin-top:0}.sws3 .up-global .swheading{background:transparent}
 .sws3 .up-grow{flex:1}.sws3 .up-line{display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;font-size:13px}.sws3 .up-field{display:flex;flex-direction:column;gap:6px}
 .sws3 .swrow{border-top:1px solid var(--dsw-alias-border-l1);padding-top:12px}.sws3 .swfields{margin:17px 0;align-items:start}
-.sws3 .sws-global label{font-size:14px;font-weight:500}.sws3 .sws-global select{font-weight:400}.sws3 .sws-global section{padding:18px 0}.sws3 .sws-global>.link{margin-top:12px;border:0;padding-left:0;color:var(--dsw-alias-brand-primary)}
-.sws3 .sws-global section button:only-of-type,.sws3 .sws-global section button:first-of-type:not(:last-child){background:transparent;color:inherit}
 .sws3 .up-titlebar .up-buttons{display:flex;gap:8px;margin-left:auto;align-items:center;flex-wrap:wrap;justify-content:flex-end}.sws3 .up-buttons button{padding:5px 12px;font-size:13px}.sws3 .swrow .up-note:empty{display:none}.sws3 .up-buttons .swmain{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground);border-color:transparent}.sws3 .up-buttons .swmain:hover{background:var(--dsw-alias-button-primary-hover)}
 
 .sws3 .swcard{margin:8px 0;padding:10px 14px;border-radius:10px;container-type:inline-size}
@@ -235,20 +233,18 @@ function makeWorkspaceUI(ctx,R,form,PromptPage){
 .sws3 .swheading .up-summary{display:flex;justify-content:flex-start;gap:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;white-space:nowrap;margin:0 0 0 auto;flex:0 1 auto}
 .sws3 .swheading .up-summary>span{color:var(--dsw-alias-label-secondary);text-overflow:ellipsis;overflow:hidden;flex:0 0 auto;font-size:13px}
 .sws3 .swheading .up-summary>span:first-child{flex:none}.sws3 .up-summary>span+span:before{content:'·';padding:0 8px}
-.sws3 .swfields,.sws3 .sws-global section{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:10px 0;padding:0;border:0}
-.sws3 .swfields .up-field,.sws3 .sws-global section label{display:grid;grid-template-columns:clamp(82px,24%,148px) minmax(0,1fr);align-items:center;gap:8px;font-size:13px}
-.sws3 .up-line strong{font-weight:500}.sws3 .swfields select,.sws3 .sws-global select{width:100%;font-size:13px;height:34px;padding:4px 9px;text-overflow:ellipsis}
+.sws3 .swfields{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:10px 0;padding:0;border:0}
+.sws3 .swfields .up-field{display:grid;grid-template-columns:clamp(82px,24%,148px) minmax(0,1fr);align-items:center;gap:8px;font-size:13px}
+.sws3 .up-line strong{font-weight:500}.sws3 .swfields select{width:100%;font-size:13px;height:34px;padding:4px 9px;text-overflow:ellipsis}
 .sws3 .swrow{padding-top:8px}.sws3 .swrow .up-note{font-size:12px;color:var(--dsw-alias-label-secondary)}.sws3 .swrow .link{font-size:12px}.sws3 .swrow .link{padding-block:1px}.sws3 .sws-global>.link{margin-top:0}
 @container (max-width:465px){.sws3 .swheading .up-summary{overflow-x:auto;justify-content:flex-start;flex:0 1 auto;margin-left:auto}.sws3 .swheading .up-summary>span:first-child{flex:none}.sws3 .up-summary>span+span:before{padding:0 4px}.sws3 .swheading .up-summary>span{font-size:12px}.sws3 .swheading b{max-width:30%}}
 
 .sws3 .swheading .up-summary{display:grid;height:42px;align-content:center;grid-template-columns:minmax(0,1fr);gap:2px;text-align:right;overflow:hidden;flex:1 1 0;line-height:1.5}
 .sws3 .swheading .up-summary>span:first-child{font-weight:500;color:var(--dsw-alias-label-primary)}
 .sws3 .swheading .up-summary>span+span:before{content:none}.sws3 .swheading .up-summary>span+span{font-size:12px}
-.sws3 .swfields,.sws3 .sws-global{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 18px;align-items:start}
-.sws3 .sws-global section{display:block;padding:0;margin:0}.sws3 .sws-global section:first-of-type{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-column:1/-1;gap:10px 18px}
-.sws3 .sws-global>p,.sws3 .sws-global>.link{grid-column:1/-1;margin:0;justify-self:start}.sws3 .sws-global section>div{margin-top:5px}
-.sws3 .swfields .up-field,.sws3 .sws-global section label{grid-template-columns:74px minmax(0,1fr);gap:6px}.sws3 .swfields select,.sws3 .sws-global select{padding-inline:5px}
-.sws3{container-type:inline-size}@container (max-width:510px){.sws3 .swfields .up-field,.sws3 .sws-global section label{grid-template-columns:minmax(0,1fr);gap:3px}.sws3 .swfields,.sws3 .sws-global{gap:9px}.sws3 .swheading .up-summary{overflow-x:auto;grid-template-columns:max-content;justify-content:safe end}}
+.sws3 .swfields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 18px;align-items:start}
+.sws3 .swfields .up-field{grid-template-columns:74px minmax(0,1fr);gap:6px}.sws3 .swfields select{padding-inline:5px}
+.sws3{container-type:inline-size}@container (max-width:510px){.sws3 .swfields .up-field{grid-template-columns:minmax(0,1fr);gap:3px}.sws3 .swfields{gap:9px}.sws3 .swheading .up-summary{overflow-x:auto;grid-template-columns:max-content;justify-content:safe end}}
 
 .sws3 .up-titlebar{display:flex;align-items:center;gap:9px;flex-wrap:nowrap}
 .sws3 .up-titlebar .swheading{flex:1 1 auto;width:auto;min-width:0}
@@ -259,6 +255,12 @@ function makeWorkspaceUI(ctx,R,form,PromptPage){
 .sws3 .up-titlebar~small[role=status]{display:block;margin-top:6px}
 @container (max-width:450px){.sws3 .up-buttons small{display:none}.sws3 .up-titlebar{gap:4px}.sws3 .up-titlebar .up-buttons{gap:4px}.sws3 .up-buttons button{padding:5px 7px;font-size:12px}.sws3 .up-titlebar .swheading b{max-width:100%}.sws3 .up-titlebar .swheading em{display:none}}
 @container (max-width:340px){.sws3 .up-titlebar .up-path{display:none}.sws3 .up-titlebar .up-grow{gap:0}.sws3 .up-buttons button{padding-inline:4px}}
+
+.sws3 .swheading .up-spin{color:var(--dsw-alias-label-secondary);display:inline-flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap}
+.sws3 .up-spin:before{content:'';width:10px;height:10px;border:2px solid var(--dsw-alias-border-l2);border-top-color:var(--dsw-alias-brand-primary);border-radius:50%;animation:swrefresh .8s linear infinite}
+@keyframes swrefresh{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.sws3 .up-spin:before{animation:none}}
+.sws3 .up-load-error{font-size:12px;color:var(--dsw-alias-state-warn-primary);margin-top:6px}.sws3 .up-load-error button{margin-left:8px;padding:2px 8px}.sws3 .up-field>strong{font-weight:500}
+@container(max-width:425px){.sws3 .swheading .up-spin{font-size:0;gap:0}}
 `;
  function data(s){const doc=JSON.parse(s.value?.workspaceDefaults||'{}');if(!doc||Array.isArray(doc)||typeof doc!=='object')throw Error('工作区配置损坏');return doc}
  function own(s,w){const v=data(s)[w.workspaceId];return v?.path===w.path?v:{}}
@@ -298,13 +300,75 @@ function makeWorkspaceUI(ctx,R,form,PromptPage){
 
  function summary(v,o,globalCard=false){
    if(!globalCard&&!v.model&&!v.reasoningEffort&&!v.agentPreset&&!v.permission)return h('small',{className:'up-summary'},h('span',null,inherited));
-   if(o.loading&&!o.models.length)return h('small',null,'正在读取预设…');
+   if(!o.ready){
+     const r=globalCard?o.global:v;
+     return h('small',{className:'up-summary'},h('span',null,r.model?[r.provider,r.model].join(' · '):inherited),h('span',null,[r.reasoningEffort?effortLabel(r.reasoningEffort):globalCard?'默认强度':inherited,({standard:'标准模式',cordis:'创造模式',ptc:'PTC 模式',chat:'聊天模式',minimal:'极简模式'})[r.agentPreset]||r.agentPreset||inherited,({'read-only':'只读','workspace-write':'工作区写入','danger-full-access':'完全访问'})[r.permission]||r.permission||inherited].join(' · ')));
+   }
    const parts=fields(globalCard?o.global:v,o).map(f=>{
      const value=globalCard&&!f.value?(f.field==='reasoningEffort'?'默认强度':'未设置'):f.label;
      return {id:f.field,full:f.title+'：'+value,short:value};
    });
    const detail=parts.map(p=>p.full).join(' / ');
    return h('small',{className:'up-summary',title:detail,'aria-label':detail},h('span',null,parts[0].short),h('span',null,parts.slice(1).map(p=>p.short).join(' · ')));
+ }
+ function Spinner(){return h('span',{role:'status',className:'up-spin'},'正在刷新选项…')}
+ function Errors({o}){return o.errors.length?h('div',{className:'up-load-error',role:'alert'},o.errors.join('；'),h('button',{type:'button',disabled:o.loading,onClick:o.refresh},'重试')):null}
+ function Global({o,open,toggle}){
+   const [draft,edit]=R.useState(null),[busy,wait]=R.useState(false),[msg,note]=R.useState('');
+   const base=draft?.base??o.global;
+   const plan=draft?plans(base,draft.v):[];
+   const touched=i=>plan.some(g=>g.i===i);
+   const stale=plan.some(g=>staleGroup(draft,g.i));
+   const v={...o.global};
+   if(touched(0))for(const k of ['provider','model','reasoningEffort'])v[k]=draft.v[k];
+   if(touched(1))v.agentPreset=draft.v.agentPreset;
+   if(touched(2))v.permission=draft.v.permission;
+   const all=fields(v,o).map((f,j)=>{
+     const options=f.choices.filter(x=>x.id);
+     if(j===1)options.unshift({id:'',label:'默认强度'});
+     else if(!f.value)options.unshift({id:'',label:'未设置',disabled:true});
+     return {...f,options,group:Math.max(0,j-1)};
+   });
+   const invalid=all.some(f=>touched(f.group)&&!f.valid);
+   const canSave=!!plan.length&&!stale&&!busy&&!o.loading&&!invalid;
+   function update(f,value){
+     const next=change(v,f.field,value), origin={...base};
+     if(f.field==='model')Object.assign(next,{provider:next.provider,model:next.model,reasoningEffort:next.reasoningEffort||''});
+     const stamps=o.snapshots.map(stamp),revs=o.snapshots.map(s=>s.revision);
+     for(const k of ['provider','model','reasoningEffort','agentPreset','permission']){
+       const i=k==='agentPreset'?1:k==='permission'?2:0;
+       if(touched(i)){stamps[i]=draft.stamps[i];revs[i]=draft.revs[i]}else origin[k]=o.global[k];
+     }
+     edit(plans(origin,next).length?{base:origin,v:next,stamps,revs}:null);note('');
+   }
+   async function commit(){
+     if(!canSave)return;
+     wait(true);note('');
+     try{
+       const result=await submitGlobal(draft);
+       if(result.cancel)return;
+       if(!result.error){edit(null);note('已保存');return}
+       const done=result.success;
+       if(done.length){
+         const updated={...draft.base};
+         for(const k of Object.keys(updated))if(done.includes(k==='agentPreset'?1:k==='permission'?2:0))updated[k]=draft.v[k];
+         edit({...draft,base:updated});
+       }
+       note((done.length?'已保存：'+done.map(i=>groupNames[i]).join('、')+'（取消不会撤销已保存项）。':'')+result.error);
+     }finally{wait(false)}
+   }
+   const heading=h('span',{className:'up-grow'},h('b',null,'全局默认'),open?(o.loading?h(Spinner):null):summary({},o,true));
+   if(!open)return h('article',{className:'swcard'},h('button',{type:'button',className:'swheading','aria-expanded':false,onClick:toggle},heading,draft&&h('em',null,'未保存'),h('span',{'aria-label':'修改'},'⌄')));
+   return h('article',{className:'swcard'},
+     h('div',{className:'up-titlebar'},h('button',{type:'button',className:'swheading','aria-expanded':true,onClick:toggle},heading),
+       h('div',{className:'up-buttons'},msg==='已保存'&&h('small',{role:'status'},msg),
+         h('button',{type:'button',disabled:busy||!draft,onClick:()=>{edit(null);note('')}},'取消'),
+         h('button',{type:'button',disabled:!canSave,className:canSave?'swmain':'',onClick:commit},busy?'保存中…':'保存')),
+       h('button',{type:'button',className:'up-collapse','aria-label':'收起全局默认',onClick:toggle},'⌃')),
+     h('div',{className:'swfields'},all.map(f=>h('label',{className:'up-field',key:f.field},h('strong',null,f.title),
+       h('select',{value:f.value,disabled:busy||o.loading||!editable(o.snapshots[f.group])||(f.field==='reasoningEffort'&&f.options.length===1),onChange:e=>update(f,e.target.value)},f.options.map(x=>h('option',{value:x.id,key:x.id,disabled:x.disabled},x.label)))))),
+     h(Errors,{o}),
+     (stale||invalid||msg&&msg!=='已保存')&&h('small',{role:'alert',className:'error'},msg&&msg!=='已保存'?msg:stale?'设置已变更，请取消后重新选择':'所选配置已不可用，请重新选择'));
  }
  function Card({w,active,expanded,toggle}){
    const s=R.useSyncExternalStore(watch,get),o=useOptions();
@@ -330,10 +394,10 @@ function makeWorkspaceUI(ctx,R,form,PromptPage){
    }
    const actions=open&&h('div',{className:'up-buttons'},
         status==='已保存'&&h('small',{role:'status'},'已保存'),
-        h('button',{type:'button',disabled:disabled||!!stale||!overrides.length,onClick:()=>update({})},'恢复默认'),
+        h('button',{type:'button',disabled:disabled||o.loading||!!stale||!overrides.length,onClick:()=>update({})},'恢复默认'),
         h('button',{type:'button',disabled:busy||!draft,onClick:()=>{edit(null);note('')}},'取消'),
         h('button',{type:'button',className:canSave?'swmain':'',disabled:!canSave,onClick:commit},busy?'保存中…':'保存'));
-   const heading=h('span',{className:'up-grow'},h('b',{title:w.title||w.path},w.title||w.path),active&&h('em',null,'当前'),open?h('small',{className:'up-path',title:w.path},w.path):summary(saved,o));
+   const heading=h('span',{className:'up-grow'},h('b',{title:w.title||w.path},w.title||w.path),active&&h('em',null,'当前'),open?(o.loading?h(Spinner):h('small',{className:'up-path',title:w.path},w.path)):summary(saved,o));
    return h('article',{className:'swcard'},
      !open?h('button',{type:'button',className:'swheading','aria-expanded':false,onClick:toggle},heading,draft&&h('em',null,'未保存'),h('span',{'aria-label':'修改'},'⌄')):
      h(R.Fragment,null,
@@ -342,19 +406,19 @@ function makeWorkspaceUI(ctx,R,form,PromptPage){
          actions,
          h('button',{type:'button',className:'up-collapse','aria-label':'收起'+w.title,'aria-expanded':true,onClick:toggle},'⌃')),
        h('div',{className:'swfields'},fs.map(field)),
-       !o.loading&&fs.some(f=>!f.valid)&&h('p',{className:'error'},'已选项不可用，请重新选择或恢复全局默认。'),
+       h(Errors,{o}),!o.loading&&fs.some(f=>!f.valid)&&h('p',{className:'error'},'已选项不可用，请重新选择或恢复全局默认。'),
        status&&status!=='已保存'&&h('small',{role:'status',className:stale||msg?'error':''},status)));
  }
  function Workspace({useWorkspaces,useSessions}){
    const ws=useWorkspaces(x=>x.items),sid=useSessions(x=>Object.values(x.byId).find(v=>v.retainedBy?.mainView)?.id), [q,set]=R.useState('');
-   const [opened,pick]=R.useState(null),o=useOptions();
+   const [opened,setOpen]=R.useState(null),o=useOptions();
+   const [visit]=R.useState(beginVisit);
+   R.useEffect(()=>()=>visit.close(),[visit]);
+   function pick(id){if(id!==null)visit.expand();setOpen(id)}
    const active=w=>!!sid&&w.sessionIds.includes(sid), filtered=ws.filter(w=>(w.title+' '+w.path).toLowerCase().includes(q.trim().toLowerCase()));
    const globalOpen=opened===':global';
    return h('div',null,
-      h('article',{className:'swcard up-global'},h('button',{type:'button',className:'swheading','aria-expanded':globalOpen,onClick:()=>pick(globalOpen?null:':global')},
-        h('div',{className:'up-grow'},h('b',null,'全局默认'),!globalOpen&&summary({},o,true)),h('span',{'aria-label':globalOpen?'收起':'修改'},globalOpen?'⌃':'⌄')),
-        h('div',{hidden:!globalOpen},h(Global))),
-
+      h(Global,{o,open:globalOpen,toggle:()=>pick(globalOpen?null:':global')}),
      h('input',{type:'search',value:q,'aria-label':'搜索工作区',placeholder:'搜索工作区名称或路径',onChange:e=>set(e.target.value)}),
       ws.map(w=>h('div',{key:JSON.stringify([w.workspaceId,w.path]),hidden:!filtered.includes(w)},h(Card,{w,active:active(w),expanded:w.workspaceId===opened,toggle:()=>pick(opened===w.workspaceId?null:w.workspaceId)}))),
       !filtered.length&&h('p',null,'没有匹配的工作区'));
@@ -362,9 +426,10 @@ function makeWorkspaceUI(ctx,R,form,PromptPage){
  return function Settings(props){
    const [tab,set]=R.useState(0);
    const pages=[Workspace,PromptPage];
+   const [seen,showPrompt]=R.useState(false);
    return h(R.Fragment,null,h('style',null,css),h('div',{className:'sws3'},
-     h('div',{className:'swtabs',role:'group','aria-label':'用户偏好'},['工作区设置','提示词设置'].map((x,i)=>h('button',{type:'button',key:i,'aria-pressed':tab===i,onClick:()=>set(i)},x)))),
-     pages.map((Page,i)=>h('div',{key:i,hidden:tab!==i,className:i===1?'':'sws3'},h(Page,props))));
+     h('div',{className:'swtabs',role:'group','aria-label':'用户偏好'},['工作区设置','提示词设置'].map((x,i)=>h('button',{type:'button',key:i,'aria-pressed':tab===i,onClick:()=>{if(i===1)showPrompt(true);set(i)}},x)))),
+     pages.map((Page,i)=>(!i||seen)&&h('div',{key:i,hidden:tab!==i,className:i===1?'':'sws3'},h(Page,props))));
  };
 }
     const R = require('react'), h = R.createElement, ns = 'user-preferences';
@@ -379,7 +444,7 @@ function makeWorkspaceUI(ctx,R,form,PromptPage){
     function Icon({size=18}) {
       return h('svg',{width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.7,strokeLinecap:'round','aria-hidden':true},h('rect',{x:4,y:3,width:16,height:18,rx:3}),h('path',{d:'M8 8h8M8 12h8M8 16h4'}));
     }
-    return {inject:['slots','locale','configForms','remote','remote.agentPresets','remote.models','remote.permissionPresets','workspaces','sessions'],apply(ctx){
+    return {inject:['slots','locale','configForms','remote','remote.agentPresets','remote.models','remote.settings','remote.permissionPresets','workspaces','sessions'],apply(ctx){
       ctx.effect(()=>ctx.locale.register(ns,{zh,en}));
       const tr=ctx.locale.bind(ns), form=ctx.configForms.get(ns);
       const watch=f=>form.subscribe(f), snapshot=()=>form.getSnapshot();
