@@ -22,7 +22,7 @@ function activePreset(ctx,session) {
   } catch { return undefined; }
 }
 export function apply(ctx,config) {
-  ctx.inject(['sessionController','workspaceRegistry','permissionPresets','agents','agentDefaultModel','llm'],child=>{installCreation(child,config)});
+  ctx.inject(['sessionController','workspaceRegistry','permissionPresets','agents','agentDefaultModel','llm','sessionQuery','agentPresets'],child=>{installCreation(child,config)});
   let cache, last, oldText, oldIds;
   function current() {
     const raw=config.document.get(), text=config.text.get(), presets=config.presets.get();

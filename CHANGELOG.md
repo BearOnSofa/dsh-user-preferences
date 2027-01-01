@@ -1,3 +1,7 @@
+# 4.1.1
+
+Apply workspace choices to newly created scheduled sessions with reserved IDs. Preserve existing sessions and explicit preset choices. Support DSH 0.4 environment paths and unambiguous directory-only targets.
+
 # 4.1.0
 
 - Refresh catalogs on first expansion per visit; retain cached options on failure and allow retry.
